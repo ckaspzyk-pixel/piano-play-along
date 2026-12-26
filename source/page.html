@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Piano play-along</title>
+<meta name="claude:search" content="A piano practice tool. Load sheet music (MusicXML, MIDI, a photo or PDF, or typed notes) and a bar for each note scrolls down onto an on-screen piano keyboard that lights the keys to press. It listens through the microphone and only moves on while the right keys are held for the right length. A falling-notes or piano-roll tutor, in the style of Synthesia.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Old+Standard+TT:wght@400;700&family=Barlow:wght@400;500;600&family=Barlow+Condensed:wght@500;600&display=swap" rel="stylesheet">
+<style>
+:root{
+  /* Plan: a 36px tool row, then one canvas. Notes fall down a pale roll onto a keyboard drawn like the real thing; the strip of red felt above the keys is the line they land on. Right hand blue, left hand ochre. Titles set like an engraved score. */
+  --paper:#eef1f4; --panel:#ffffff; --rule:#d2d9e0; --ink:#1a2330; --muted:#5d6b7a;
+  --rh:#1d67a3; --lh:#a05a0c; --felt:#a3202d; --ivory:#fbfaf6; --ebony:#1b1d21;
+  --display:"Old Standard TT",Georgia,"Times New Roman",serif; --body:"Barlow",system-ui,-apple-system,"Segoe UI",sans-serif; --narrow:"Barlow Condensed","Arial Narrow",system-ui,sans-serif;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark; --paper:#12161c; --panel:#1b2129; --rule:#2c3540; --ink:#e8edf2; --muted:#93a1b0; --rh:#6fb6ec; --lh:#e6a651; --felt:#b8323f; --ivory:#e6e3da; --ebony:#0b0c0f}}
+:root[data-theme="dark"]{color-scheme:dark; --paper:#12161c; --panel:#1b2129; --rule:#2c3540; --ink:#e8edf2; --muted:#93a1b0; --rh:#6fb6ec; --lh:#e6a651; --felt:#b8323f; --ivory:#e6e3da; --ebony:#0b0c0f}
+html,body{height:100%;margin:0}
+body{display:flex;flex-direction:column;background:var(--paper);color:var(--ink);font:400 15px/1.45 var(--body);overflow:hidden}
+button,input,textarea{font:inherit;color:inherit}
+h2,h3,p{margin:0}
+[hidden]{display:none!important}
+:focus-visible{outline:2px solid var(--rh);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+claude-header{display:flex;align-items:center;gap:2px;flex:none;box-sizing:border-box;height:36px;padding:0 8px;background:var(--panel);border-bottom:1px solid var(--rule);--claude-background:var(--panel);--claude-color:var(--ink);--claude-height:36px;--claude-font-family:var(--body)}
+.tb{display:inline-flex;align-items:center;gap:6px;flex:none;height:28px;min-width:28px;padding:0 7px;border:0;border-radius:6px;background:none;font-size:14px;line-height:1;cursor:pointer;white-space:nowrap}
+.tb:hover{background:color-mix(in srgb,var(--ink) 9%,transparent)}
+.tb svg{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+#songBtn{flex:0 1 auto;min-width:0}
+#songName{overflow:hidden;text-overflow:ellipsis;font:700 16px/1 var(--display)}
+.grow{flex:1 1 0;min-width:4px}
+#micBtn[aria-pressed="true"]{color:var(--felt);font-weight:600}
+.lvl{display:none;width:22px;height:4px;border-radius:2px;background:color-mix(in srgb,var(--felt) 22%,transparent);overflow:hidden}
+#micBtn[aria-pressed="true"] .lvl{display:block}
+#micLevel{display:block;height:100%;background:var(--felt);transform-origin:left;transform:scaleX(.04)}
+</style>
+<claude-header id="bar">
+  <button class="tb" id="songBtn" type="button" aria-haspopup="dialog" title="Choose music">
+    <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 12.5V3.5l7-1.5v9"/><circle cx="4.2" cy="12.5" r="1.8"/><circle cx="11.2" cy="11" r="1.8"/></svg>
+    <span id="songName">Ode to Joy</span>
+    <svg viewBox="0 0 16 16" aria-hidden="true" style="width:10px"><path d="M3 6l5 5 5-5"/></svg>
+  </button>
+  <button class="tb" id="againBtn" type="button" aria-label="Start again" title="Start again">
+    <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8a5 5 0 1 0 1.6-3.7"/><path d="M3 2.5v3h3"/></svg>
+  </button>
+  <span class="grow"></span>
+  <button class="tb" id="micBtn" type="button" aria-pressed="false" title="Listen to your piano through the microphone">
+    <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="6" y="1.5" width="4" height="8" rx="2"/><path d="M3.5 7.5a4.5 4.5 0 0 0 9 0M8 12v2.5"/></svg>
+    <span id="micLabel">Listen</span>
+    <span class="lvl" aria-hidden="true"><i id="micLevel"></i></span>
+  </button>
+  <button class="tb" id="setBtn" type="button" aria-haspopup="dialog" aria-label="Settings" title="Settings">
+    <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4.5h7M12.5 4.5H14M2 11.5h1.5M7 11.5h7"/><circle cx="10.7" cy="4.5" r="1.8"/><circle cx="5.2" cy="11.5" r="1.8"/></svg>
+  </button>
+</claude-header>
+
+<style>
+main{position:relative;flex:1 1 0;min-height:0;--kb:130px}
+#stage{display:block;width:100%;height:100%;touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+.hint{position:absolute;left:28px;top:14px;box-sizing:border-box;max-width:min(31ch,calc(100% - 44px));padding:10px 12px;border:1px solid var(--rule);border-radius:10px;background:var(--panel);color:var(--muted);font-size:13.5px;line-height:1.4;pointer-events:none;transition:opacity .5s}
+.hint b{display:block;margin-bottom:2px;color:var(--ink);font-weight:600}
+.hint.gone{opacity:0}
+.toast{position:absolute;left:50%;bottom:calc(var(--kb) + 14px);transform:translateX(-50%);box-sizing:border-box;width:max-content;max-width:min(46ch,calc(100% - 32px));padding:10px 14px;border:1px solid var(--rule);border-left:3px solid var(--felt);border-radius:8px;background:var(--panel);box-shadow:0 6px 24px rgba(0,0,0,.16);font-size:14px}
+.end{position:absolute;left:50%;top:14%;transform:translateX(-50%);box-sizing:border-box;width:max-content;max-width:calc(100% - 32px);padding:22px 26px;border:1px solid var(--rule);border-radius:12px;background:var(--panel);box-shadow:0 10px 40px rgba(0,0,0,.2)}
+.end h2{font:700 30px/1.1 var(--display);text-wrap:balance}
+.end p{margin:6px 0 16px;color:var(--muted);font-variant-numeric:tabular-nums}
+.row{display:flex;flex-wrap:wrap;gap:8px}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:36px;padding:0 14px;border:1px solid var(--rule);border-radius:8px;background:var(--panel);font-weight:500;cursor:pointer}
+.btn:hover{border-color:var(--muted)}
+.btn.primary{border-color:var(--rh);background:var(--rh);color:var(--paper)}
+.btn[disabled]{opacity:.5;cursor:default}
+</style>
+<main id="main">
+  <canvas id="stage" role="img" aria-label="Notes scrolling down onto a piano keyboard. The lit keys are the ones to play."></canvas>
+  <p class="hint" id="hint"><b>Play the lit key and hold it until its bar runs out.</b><span id="hintMore">Tap the keys here, or press Listen and play your piano.</span></p>
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+  <section class="end" id="endCard" aria-labelledby="endH" hidden>
+    <h2 id="endH">Finished</h2>
+    <p id="endLine"></p>
+    <div class="row"><button class="btn primary" id="endAgain" type="button">Play it again</button><button class="btn" id="endMusic" type="button">Choose music</button></div>
+  </section>
+</main>
+
+<style>
+dialog{box-sizing:border-box;width:min(460px,calc(100% - 24px));max-height:calc(100% - 24px);padding:0;border:1px solid var(--rule);border-radius:12px;background:var(--panel);color:var(--ink);box-shadow:0 16px 60px rgba(0,0,0,.3)}
+dialog::backdrop{background:rgba(10,14,20,.45)}
+.dhead{position:sticky;top:0;z-index:1;display:flex;align-items:center;justify-content:space-between;padding:14px 12px 10px 20px;background:var(--panel)}
+.dhead h2{font:700 24px/1.1 var(--display)}
+.dbody{display:flex;flex-direction:column;gap:22px;padding:4px 20px 22px}
+.dbody section{display:flex;flex-direction:column;gap:10px;align-items:flex-start}
+.dbody h3{font:600 12px/1 var(--body);letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+.help{color:var(--muted);font-size:13.5px}
+.help code{font:500 13px ui-monospace,Menlo,Consolas,monospace;color:var(--ink)}
+.status{font-size:14px} .status:empty{display:none}
+.file{position:relative;overflow:hidden} .file input{position:absolute;inset:0;opacity:0;cursor:pointer;font-size:0}
+.file:focus-within{outline:2px solid var(--rh);outline-offset:2px}
+details{align-self:stretch} summary{cursor:pointer;font-weight:500}
+details .stack{display:flex;flex-direction:column;gap:10px;align-items:flex-start;margin-top:10px}
+textarea{box-sizing:border-box;width:100%;min-height:150px;padding:10px;border:1px solid var(--rule);border-radius:8px;background:var(--paper);font:13px/1.5 ui-monospace,Menlo,Consolas,monospace;resize:vertical}
+.list{display:flex;flex-direction:column;gap:6px;align-self:stretch;margin:0;padding:0;list-style:none}
+.list li{display:flex;gap:6px} .list .btn{justify-content:flex-start;text-align:left} .list .pick{flex:1;min-width:0} .list .pick span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pick small{margin-left:auto;padding-left:10px;color:var(--muted);font-weight:400;white-space:nowrap}
+.seg{display:flex;align-self:stretch;margin:0;padding:0;border:1px solid var(--rule);border-radius:8px;overflow:hidden}
+.seg legend{float:left;width:0;height:0;overflow:hidden}
+.seg label{flex:1;display:flex} .seg label+label{border-left:1px solid var(--rule)}
+.seg input{position:absolute;opacity:0}
+.seg span{flex:1;display:flex;align-items:center;justify-content:center;gap:6px;min-height:36px;cursor:pointer}
+.seg input:checked+span{background:color-mix(in srgb,var(--ink) 10%,transparent);font-weight:600}
+.seg input:focus-visible+span{outline:2px solid var(--rh);outline-offset:-2px}
+.sw{width:10px;height:10px;border-radius:3px} .sw.r{background:var(--rh)} .sw.l{background:var(--lh)}
+.field{display:flex;align-items:baseline;justify-content:space-between;align-self:stretch}
+.field output{font-variant-numeric:tabular-nums;color:var(--muted)}
+input[type=range]{align-self:stretch;margin:0;accent-color:var(--rh)}
+.check{display:flex;gap:10px;align-items:flex-start;cursor:pointer} .check input{margin:3px 0 0;width:16px;height:16px;accent-color:var(--rh)}
+.link{padding:0;border:0;background:none;color:var(--rh);text-decoration:underline;cursor:pointer;font-size:13.5px}
+</style>
+<dialog id="musicDlg" aria-labelledby="musicH">
+  <div class="dhead"><h2 id="musicH">Music</h2><button class="tb" type="button" data-close aria-label="Close"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 3.5l9 9M12.5 3.5l-9 9"/></svg></button></div>
+  <div class="dbody">
+    <section>
+      <h3>Add your own</h3>
+      <label class="btn primary file"><input id="fileIn" type="file" multiple aria-label="Choose a music file">Choose a file</label>
+      <p class="help" id="fileHelp">A text file of typed notes (.txt), MusicXML (.musicxml, .mxl) or MIDI (.mid). Each loads exactly as written.</p>
+      <p class="help" id="photoHelp" hidden>A photo or PDF of printed music also works: Claude reads the notes, and you check them before playing. It can misread dense pages, so a few lines of music per photo reads best.</p>
+      <p class="status" id="readStatus" role="status" aria-live="polite"></p>
+      <button class="btn" id="readStop" type="button" hidden>Stop reading</button>
+      <details id="typeBox">
+        <summary>Type or paste notes</summary>
+        <div class="stack">
+          <textarea id="notesText" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Notes" placeholder="title: My piece&#10;tempo: 90&#10;RH: E4/4 E4/4 F4/4 G4/4 | G4/2 E4/2&#10;LH: C3/1 | [C3 G3]/1"></textarea>
+          <p class="help">One line per hand, <code>RH:</code> and <code>LH:</code>. A note is its letter and octave, then its length: <code>C4/4</code> quarter, <code>/2</code> half, <code>/1</code> whole, <code>/8</code> eighth, a dot for dotted (<code>C4/4.</code>). Sharps and flats: <code>F#4</code>, <code>Bb3</code>. Chord <code>[C4 E4 G4]/2</code>, rest <code>r/4</code>, bar line <code>|</code>. Middle C is C4.</p>
+          <button class="btn primary" id="notesLoad" type="button">Load these notes</button>
+        </div>
+      </details>
+    </section>
+    <section id="savedSec" hidden>
+      <h3>Kept in this browser</h3>
+      <ul class="list" id="savedList"></ul>
+    </section>
+    <section>
+      <h3>Example pieces</h3>
+      <ul class="list" id="demoList"></ul>
+    </section>
+  </div>
+</dialog>
+
+<dialog id="setDlg" aria-labelledby="setH">
+  <div class="dhead"><h2 id="setH">Settings</h2><button class="tb" type="button" data-close aria-label="Close"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 3.5l9 9M12.5 3.5l-9 9"/></svg></button></div>
+  <div class="dbody">
+    <section>
+      <h3>Hands to play</h3>
+      <fieldset class="seg"><legend>Hands to play</legend>
+        <label><input type="radio" name="hands" id="handsBoth" value="both" checked><span>Both</span></label>
+        <label><input type="radio" name="hands" id="handsRight" value="right"><span><i class="sw r"></i>Right</span></label>
+        <label><input type="radio" name="hands" id="handsLeft" value="left"><span><i class="sw l"></i>Left</span></label>
+      </fieldset>
+      <p class="help">The other hand still scrolls past, faded, and the roll does not wait for it.</p>
+    </section>
+    <section>
+      <label class="field" for="tempo"><h3>Tempo</h3><output id="tempoOut" for="tempo">96 bpm</output></label>
+      <input id="tempo" type="range" min="30" max="200" step="1" value="96">
+      <button class="link" id="tempoReset" type="button">Back to the written tempo</button>
+    </section>
+    <section>
+      <label class="check"><input type="checkbox" id="holdOn" checked><span>Hold each note for its full length<br><span class="help">Off: the roll moves on as soon as you strike the right key.</span></span></label>
+      <label class="check"><input type="checkbox" id="showNames" checked><span>Show note names</span></label>
+    </section>
+    <section id="midiRow" hidden>
+      <h3>MIDI keyboard</h3>
+      <button class="btn" id="midiBtn" type="button">Connect a MIDI keyboard</button>
+      <p class="help" id="midiState">A keyboard on a USB or Bluetooth MIDI cable is read exactly, with no microphone needed.</p>
+    </section>
+  </div>
+</dialog>
+
+<script>
+/*CORE-MUSIC*/
+</script>
+<script>
+/*CORE-EAR*/
+</script>
+<script>
+/*CORE-ENGINE*/
+</script>
+<script>
+/*APP*/
+</script>
+</body>
+</html>

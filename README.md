@@ -1,0 +1,9 @@
+# Piano play-along
+
+A phone app for practising piano. Notes fall onto a keyboard, the keys to press light up, and the roll only moves while you hold the right ones. It listens through the microphone.
+
+**Install on a phone:** open the site in Chrome, then choose *Install app* (or *Add to Home screen*) from the menu. After that it works with no internet.
+
+**Add a song:** press the song title, then *Choose a file*. It takes a notes text file (see [NOTES-FORMAT.md](NOTES-FORMAT.md)), MusicXML or MIDI. Songs are kept on the phone only.
+
+**Edit the app:** the parts are in `source/`. After a change, run `python3 source/build.py` to rebuild `index.html`.
