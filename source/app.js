@@ -81,7 +81,7 @@
   function draw(now) {
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
     const pos = eng.pos, top = pos + rollH / ppb, yOf = b => rollH - (b - pos) * ppb;
-    const tg = eng.targets(), heldIx = eng.held >= 0 ? eng.steps[eng.held].ix : null;
+    const tg = play ? soundingNow() : eng.targets(), heldIx = !play && eng.held >= 0 ? eng.steps[eng.held].ix : null;
 
     g.fillStyle = C.paper; g.fillRect(0, 0, W, rollH);
     g.fillStyle = C.rule;
@@ -111,7 +111,7 @@
       g.globalAlpha = want ? 1 : 0.24;
       g.fillStyle = n.h ? C.lh : C.rh;
       box(x, y0 - h, w, h, Math.min(5, w / 3)); g.fill();
-      if (heldIx && heldIx.includes(i)) { g.globalAlpha = 0.3; g.fillStyle = '#fff'; g.fill(); }
+      if (heldIx ? heldIx.includes(i) : play && n.s <= pos + 1e-6 && n.s + n.d > pos) { g.globalAlpha = 0.3; g.fillStyle = '#fff'; g.fill(); }
       if (set.names && want && h >= 18 && w >= 9) {
         const name = PA.pitchName(n.m, n.sp);
         g.globalAlpha = 1; g.fillStyle = C.paper;
@@ -175,33 +175,104 @@
         try {
           const AC = window.AudioContext || window.webkitAudioContext;
           this.ctx = new AC();
-          this.out = this.ctx.createGain(); this.out.gain.value = 0.45; this.out.connect(this.ctx.destination);
+          this.out = this.ctx.createGain(); this.out.gain.value = 0.45;
+          const squash = this.ctx.createDynamicsCompressor();      // keeps full chords from distorting
+          this.out.connect(squash); squash.connect(this.ctx.destination);
         } catch (e) { this.ctx = null; }
       }
       if (this.ctx && this.ctx.state === 'suspended') this.ctx.resume().catch(() => {});
       return this.ctx;
+    },
+    /* One piano-like note starting at `when` (audio clock): two partials, a quick attack, and a decay that is shorter the higher the note. */
+    voice(m, when, level) {
+      const c = this.ctx, f = PA.midiToFreq(m), env = c.createGain(), o1 = c.createOscillator(), o2 = c.createOscillator(), mix = c.createGain();
+      o1.type = 'triangle'; o1.frequency.value = f; o2.type = 'sine'; o2.frequency.value = f * 2; mix.gain.value = 0.22;
+      env.gain.setValueAtTime(0, when); env.gain.linearRampToValueAtTime(level, when + 0.008);
+      env.gain.setTargetAtTime(0.0001, when + 0.012, Math.max(0.35, 1.9 - (m - 36) * 0.022));
+      o1.connect(env); o2.connect(mix); mix.connect(env); env.connect(this.out);
+      o1.start(when); o2.start(when);
+      return { env, o1, o2 };
+    },
+    /* Let a note go at `when`, like lifting the key. */
+    hush(v, when) {
+      try { v.env.gain.cancelScheduledValues(when); v.env.gain.setTargetAtTime(0.0001, when, 0.07); v.o1.stop(when + 0.6); v.o2.stop(when + 0.6); } catch (e) {}
     },
     on(m) {
       if (mic) return;                       // the microphone would hear it and count it
       const c = this.ensure();
       if (!c) return;
       this.off(m);
-      const t = c.currentTime, f = PA.midiToFreq(m), env = c.createGain(), o1 = c.createOscillator(), o2 = c.createOscillator(), mix = c.createGain();
-      o1.type = 'triangle'; o1.frequency.value = f; o2.type = 'sine'; o2.frequency.value = f * 2; mix.gain.value = 0.22;
-      env.gain.setValueAtTime(0, t); env.gain.linearRampToValueAtTime(0.5, t + 0.008);
-      env.gain.setTargetAtTime(0.0001, t + 0.012, Math.max(0.35, 1.9 - (m - 36) * 0.022));
-      o1.connect(env); o2.connect(mix); mix.connect(env); env.connect(this.out);
-      o1.start(t); o2.start(t);
-      this.voices.set(m, { env, o1, o2 });
+      this.voices.set(m, this.voice(m, c.currentTime, 0.5));
     },
     off(m) {
       const v = this.voices.get(m);
       if (!v) return;
-      const t = this.ctx.currentTime;
-      try { v.env.gain.cancelScheduledValues(t); v.env.gain.setTargetAtTime(0.0001, t, 0.07); v.o1.stop(t + 0.6); v.o2.stop(t + 0.6); } catch (e) {}
+      this.hush(v, this.ctx.currentTime);
       this.voices.delete(m);
     }
   };
+
+  /* ---------- hear it: the app plays the piece from where the roll is ---------- */
+
+  let play = null, micQuietUntil = 0;      // play = { t0, p0, bpm, back, next, voices }
+  function playUi() {
+    const b = $('playBtn');
+    b.setAttribute('aria-pressed', play ? 'true' : 'false');
+    b.setAttribute('aria-label', play ? 'Stop playing' : 'Play the piece');
+    b.title = play ? 'Stop' : 'Hear the piece';
+    $('hint').classList.toggle('gone', started || !!play);
+  }
+  function playStart() {
+    const c = synth.ensure();
+    if (!c) { toast('Sound could not start in this browser.'); return; }
+    hideEnd();
+    const from = eng.done || eng.pos > song.end - 0.5 ? 0 : eng.pos;
+    let next = 0;
+    while (next < song.notes.length && song.notes[next].s < from - 1e-6) next++;
+    for (const m of [...synth.voices.keys()]) synth.off(m);
+    eng.seek(from, performance.now());
+    play = { t0: c.currentTime + 0.3, p0: from, bpm: eng.bpm, back: from, next, voices: [] };
+    playUi();
+  }
+  /* Stop, and put the roll back where it was so the same passage is ready to play. */
+  function playStop(stay) {
+    if (!play) return;
+    const now = synth.ctx.currentTime;
+    for (const v of play.voices) if (v.end > now) synth.hush(v, now);
+    const back = play.back;
+    play = null;
+    micQuietUntil = performance.now() + 500;     // do not let the microphone count the last notes dying away
+    if (!stay) eng.seek(back, performance.now());
+    playUi();
+  }
+  function playFrame() {
+    const c = synth.ctx, now = c.currentTime;
+    if (play.bpm !== eng.bpm) {                  // tempo moved mid-way: carry on from here at the new speed
+      play.p0 += Math.max(0, now - play.t0) * play.bpm / 60; play.t0 = Math.max(now, play.t0); play.bpm = eng.bpm;
+    }
+    const bps = play.bpm / 60, pos = play.p0 + Math.max(0, now - play.t0) * bps, N = song.notes;
+    // Notes are queued a fifth of a second ahead on the audio clock, so a slow frame cannot make the rhythm stumble.
+    while (play.next < N.length && N[play.next].s <= pos + 0.2 * bps) {
+      const i = play.next++, n = N[i];
+      const when = Math.max(now, play.t0 + (n.s - play.p0) / bps), len = Math.max(0.06, n.d / bps * 0.96);
+      const v = synth.voice(n.m, when, eng.req[i] ? 0.34 : 0.14);     // the hand you are not practising plays quietly
+      v.env.gain.setTargetAtTime(0.0001, when + len, 0.06);
+      try { v.o1.stop(when + len + 0.5); v.o2.stop(when + len + 0.5); } catch (e) {}
+      v.end = when + len + 0.5;
+      play.voices.push(v);
+    }
+    if (play.voices.length > 80) play.voices = play.voices.filter(v => v.end > now);
+    eng.pos = Math.min(song.end, pos);
+    if (pos > song.end + 0.6 * bps) playStop();
+  }
+  /* Keys lit while the app plays: whatever is sounding at the line. */
+  function soundingNow() {
+    const out = new Map(), p = eng.pos;
+    for (const n of song.notes) { if (n.s > p + 1e-6) break; if (n.s + n.d > p + 1e-6) out.set(n.m, { h: n.h, sp: n.sp, kind: 'hold' }); }
+    return out;
+  }
+  $('playBtn').addEventListener('click', () => { if (play) playStop(); else playStart(); });
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState !== 'visible') playStop(); });
 
   /* ---------- pointer: play keys, drag the roll to move through the piece ---------- */
 
@@ -220,6 +291,7 @@
     synth.ensure();
     try { cv.setPointerCapture(e.pointerId); } catch (err) {}
     if (m !== null) { pointers.set(e.pointerId, m); keyDown(m); e.preventDefault(); }
+    else if (play) playStop(true);
     else if (!drag) drag = { id: e.pointerId, y: p.y, pos: eng.pos, moved: false };
   });
   cv.addEventListener('pointermove', e => {
@@ -244,7 +316,9 @@
   document.addEventListener('keydown', e => {
     if (document.querySelector('dialog[open]') || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName) || e.metaKey || e.ctrlKey || e.altKey) return;
     const bars = song.bars, now = performance.now();
-    if (e.key === 'Home') restart();
+    if (e.key === ' ') { if (play) playStop(); else playStart(); }
+    else if (play) return;
+    else if (e.key === 'Home') restart();
     else if (e.key === 'ArrowLeft') { let b = 0; for (const x of bars) if (x < eng.pos - 0.01) b = x; hideEnd(); eng.seekStep(eng.nearestStep(b), now); }
     else if (e.key === 'ArrowRight') { const b = bars.find(x => x > eng.pos + 0.01); if (b !== undefined) eng.seekStep(eng.nearestStep(b), now); }
     else return;
@@ -357,7 +431,7 @@
   }
   function hintText() {
     const demo = demoId ? ' This is an example piece. Press its title to load your own music.' : '';
-    $('hintMore').textContent = (mic ? 'Listening to your piano.' : 'Tap the keys here, or press Listen and play your piano.') + demo;
+    $('hintMore').textContent = (mic ? 'Listening to your piano.' : 'Tap the keys here, or press Listen and play your piano.') + ' Press \u25B6 to hear it first.' + demo;
   }
   function hideEnd() { endShown = false; $('endCard').hidden = true; }
   function showEnd() {
@@ -366,14 +440,14 @@
     $('endLine').textContent = song.title + (secs ? ' · ' + Math.floor(secs / 60) + ':' + String(secs % 60).padStart(2, '0') : '');
     $('endCard').hidden = false;
   }
-  function restart() { hideEnd(); eng.seek(0, performance.now()); }
+  function restart() { playStop(true); hideEnd(); eng.seek(0, performance.now()); }
   $('againBtn').addEventListener('click', restart);
   $('endAgain').addEventListener('click', restart);
 
   for (const d of document.querySelectorAll('dialog')) {
     d.addEventListener('click', e => { if (e.target === d || e.target.closest('[data-close]')) d.close(); });
   }
-  const openMusic = () => { status(''); listSaved(); $('musicDlg').showModal(); };
+  const openMusic = () => { playStop(); status(''); listSaved(); $('musicDlg').showModal(); };
   $('songBtn').addEventListener('click', openMusic);
   $('endMusic').addEventListener('click', openMusic);
   $('setBtn').addEventListener('click', () => $('setDlg').showModal());
@@ -402,6 +476,7 @@
   /* ---------- songs ---------- */
 
   function useSong(s, bpm) {
+    playStop(true);
     song = s;
     eng = new PA.Engine(song);
     eng.input = input; eng.holdOn = set.hold;
@@ -631,9 +706,12 @@
   function frame() {
     const now = performance.now(), dt = Math.min(0.05, (now - lastT) / 1000);
     lastT = now; frameNo++;
-    if (mic) listen(now);
-    if (!(drag && drag.moved)) eng.update(now, dt);
-    if (eng.done && !endShown) showEnd();
+    if (play) playFrame();
+    else {
+      if (mic && now >= micQuietUntil) listen(now);
+      if (!(drag && drag.moved)) eng.update(now, dt);
+      if (eng.done && !endShown) showEnd();
+    }
     draw(now);
     requestAnimationFrame(frame);
   }
