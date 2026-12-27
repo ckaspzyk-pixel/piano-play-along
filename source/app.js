@@ -365,14 +365,17 @@
     const src = ctx.createMediaStreamSource(stream), an = ctx.createAnalyser();
     an.fftSize = size; an.smoothingTimeConstant = 0; src.connect(an);
     const ear = new PA.Ear(ctx.sampleRate, size);
+    ear.setPiano(pianoNow());
     mic = { stream, src, an, ear, tr: new PA.MicTracker(ear), buf: new Float32Array(size) };
     for (const m of [...synth.voices.keys()]) synth.off(m);
     stream.getTracks().forEach(t => { t.onended = () => { if (mic && mic.stream === stream) micStop(); }; });
     micUi();
     stayAwake();
+    if (!pianoNow() && !$('pianoDlg').open) toast('Listening. If it misses notes or reacts to other sounds, open Settings and press Add a piano.', 9000);
   }
   function micStop() {
     if (!mic) return;
+    if (cal) { cal = null; $('pianoDlg').close(); toast('The microphone stopped, so the piano was not added.'); }
     mic.stream.getTracks().forEach(t => { t.onended = null; t.stop(); });
     try { mic.src.disconnect(); } catch (e) {}
     mic = null; heard = [];
@@ -383,7 +386,7 @@
 
   function listen(now) {
     mic.an.getFloatTimeDomainData(mic.buf);
-    mic.ear.analyze(mic.buf);
+    mic.ear.analyze(mic.buf, now);
     while (recent.length && now - recent[0].t > 3000) recent.shift();
     const others = eng.sounding();
     for (const r of recent) others.push(r.m);
@@ -395,6 +398,136 @@
     for (let i = b.length - 2048; i < b.length; i++) s += b[i] * b[i];
     micLevel.style.transform = 'scaleX(' + Math.max(0.04, Math.min(1, (10 * Math.log10(s / 2048 + 1e-12) + 62) / 50)).toFixed(2) + ')';
   }
+
+  /* ---------- your pianos: play a few keys once, and the ear knows what to listen for ---------- */
+
+  let cal = null, pianos = { list: [], use: null };      // cal = { c, ear, was, said } while a piano is being added
+  try {
+    const p = JSON.parse(localStorage.getItem('pa.pianos') || 'null');
+    if (p && Array.isArray(p.list)) pianos = { list: p.list.filter(x => x && x.id && Array.isArray(x.notes) && x.notes.length > 3), use: p.use || null };
+  } catch (e) {}
+  const pianoNow = () => pianos.list.find(p => p.id === pianos.use) || null;
+
+  function pianoUse(id) {
+    pianos.use = id;
+    let ok = true;
+    try { localStorage.setItem('pa.pianos', JSON.stringify(pianos)); } catch (e) { ok = false; }
+    if (mic) { mic.ear.setPiano(pianoNow()); mic.tr = new PA.MicTracker(mic.ear); }
+    pianoUi();
+    return ok;
+  }
+  function pianoUi() {
+    const ul = $('pianoList');
+    ul.textContent = '';
+    ul.hidden = !pianos.list.length;
+    const row = (name, id) => {
+      const li = document.createElement('li'), pick = document.createElement('button'), label = document.createElement('span');
+      pick.className = 'btn pick'; pick.type = 'button'; label.textContent = name; pick.append(label);
+      pick.setAttribute('aria-pressed', (pianoNow() ? pianos.use : null) === id ? 'true' : 'false');
+      pick.addEventListener('click', () => pianoUse(id));
+      li.append(pick);
+      if (id) {
+        const del = document.createElement('button');
+        del.className = 'btn'; del.type = 'button'; del.textContent = 'Remove'; del.setAttribute('aria-label', 'Remove ' + name);
+        del.addEventListener('click', () => { pianos.list = pianos.list.filter(p => p.id !== id); pianoUse(pianos.use === id ? null : pianos.use); });
+        li.append(del);
+      }
+      ul.append(li);
+    };
+    for (const p of pianos.list) row(p.name, p.id);
+    if (pianos.list.length) row('Any other piano', null);
+  }
+
+  const WHERE = {
+    36: 'The C two octaves below middle C.', 43: 'The second G below middle C.', 48: 'The C one octave below middle C.', 55: 'The first G below middle C.',
+    60: 'Middle C, near the centre of the keyboard.', 67: 'The first G above middle C.', 72: 'The C one octave above middle C.', 79: 'The second G above middle C.', 84: 'The C two octaves above middle C.'
+  };
+  const keyName = m => PA.pitchName(m) + PA.octaveOf(m);
+  function calShow(id) { for (const x of ['calIntro', 'calRun', 'calDone']) $(x).hidden = x !== id; }
+  function calKeys(on) {
+    let w = '', b = '', x = 0;
+    for (let m = 36; m <= 84; m++) {
+      if (PA.isBlack(m)) { b += '<rect x="' + (x - 3) + '" y="0" width="6" height="34" fill="var(--ebony)"/>'; continue; }
+      w += '<rect x="' + x + '" y="0" width="9.4" height="56" fill="' + (m === on ? 'var(--rh)' : 'var(--ivory)') + '"/>';
+      if (m === 60 && m !== on) w += '<circle cx="' + (x + 4.7) + '" cy="48" r="2" fill="var(--felt)"/>';
+      x += 10;
+    }
+    $('calKeys').innerHTML = '<rect width="290" height="56" fill="var(--muted)"/>' + w + b;
+  }
+  $('pianoAdd').addEventListener('click', () => {
+    playStop();
+    $('setDlg').close();
+    $('calProblem').textContent = '';
+    $('calName').value = pianos.list.length ? 'Piano ' + (pianos.list.length + 1) : 'My piano';
+    calShow('calIntro');
+    $('pianoDlg').showModal();
+  });
+  $('calStart').addEventListener('click', async () => {
+    const was = !!mic;
+    $('calStart').disabled = true;
+    if (!mic) await micStart();
+    $('calStart').disabled = false;
+    if (!mic) { $('calProblem').textContent = 'The microphone is not available. Allow it for this site, then press Start again.'; return; }
+    if (!$('pianoDlg').open) { if (!was) micStop(); return; }      // closed while the browser was asking
+    const ear = new PA.Ear(synth.ctx.sampleRate, mic.buf.length);
+    cal = { ear, c: new PA.Calibrator(ear), was, said: '' };
+    $('calNote').textContent = '';
+    calShow('calRun');
+  });
+  $('calSkip').addEventListener('click', () => { if (cal) { cal.c.skip(); $('calNote').textContent = ''; } });
+  $('pianoDlg').addEventListener('close', () => {
+    if (!cal) return;                       // finished, or never started
+    const was = cal.was;
+    cal = null;
+    if (!was) micStop();
+    eng.seek(eng.pos, performance.now());
+  });
+
+  function calFrame(now) {
+    const c = cal.c;
+    mic.an.getFloatTimeDomainData(mic.buf);
+    cal.ear.analyze(mic.buf, now);
+    c.frame(now);
+    if (c.note) {
+      const n = c.note;
+      c.note = null;
+      $('calNote').textContent = n.ok ? 'Got ' + keyName(n.m) + '.'
+        : n.why === 'faint' ? 'That was too quiet to measure. Play it a little louder.'
+        : n.heard ? 'That sounded like ' + keyName(n.heard) + '. Play ' + keyName(n.m) + ' by itself.'
+        : 'That was not clearly ' + keyName(n.m) + ' by itself. Play it once more and hold it.';
+    }
+    if (c.done) return calFinish();
+    const m = c.want(), say = m === null ? 'room' : String(m);
+    if (say !== cal.said) {
+      cal.said = say;
+      $('calCount').textContent = m === null ? 'First, the room' : 'Key ' + (c.i + 1) + ' of ' + c.keys.length;
+      $('calAsk').textContent = m === null ? 'Stay quiet for a moment' : 'Play ' + keyName(m);
+      $('calWhere').textContent = m === null ? 'This measures the sound of the room.' : WHERE[m] + ' Hold it until the line fills.';
+      $('calSkip').hidden = m === null;
+      calKeys(m);
+    }
+    $('calBar').style.transform = 'scaleX(' + c.progress(now).toFixed(3) + ')';
+  }
+  function calFinish() {
+    const r = cal.c.result(), name = $('calName').value.trim() || 'My piano';
+    if (!r) {
+      const was = cal.was;
+      cal = null;
+      if (!was) micStop();
+      $('calProblem').textContent = 'Too few keys were measured. At least four are needed.';
+      calShow('calIntro');
+      return;
+    }
+    const id = 'p' + Date.now().toString(36);
+    cal = null;
+    pianos.list.push({ id, name, room: r.room, notes: r.notes });
+    const kept = pianoUse(id);
+    eng.seek(eng.pos, performance.now());
+    $('calDoneH').textContent = name + ' is ready';
+    $('calDoneP').textContent = 'The microphone now listens for this piano. If you move this device or the piano is tuned, add it again.' + (kept ? '' : ' This browser would not save it, so it lasts until you close the page.');
+    calShow('calDone');
+  }
+  pianoUi();
 
   /* ---------- MIDI keyboard (only offered where the browser and this view allow it) ---------- */
 
@@ -707,7 +840,8 @@
     const now = performance.now(), dt = Math.min(0.05, (now - lastT) / 1000);
     lastT = now; frameNo++;
     if (play) playFrame();
-    else {
+    else if (cal) calFrame(now);
+    else if (!$('pianoDlg').open) {
       if (mic && now >= micQuietUntil) listen(now);
       if (!(drag && drag.moved)) eng.update(now, dt);
       if (eng.done && !endShown) showEnd();

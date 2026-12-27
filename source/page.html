@@ -126,6 +126,13 @@ textarea{box-sizing:border-box;width:100%;min-height:150px;padding:10px;border:1
 .field output{font-variant-numeric:tabular-nums;color:var(--muted)}
 input[type=range]{align-self:stretch;margin:0;accent-color:var(--rh)}
 .check{display:flex;gap:10px;align-items:flex-start;cursor:pointer} .check input{margin:3px 0 0;width:16px;height:16px;accent-color:var(--rh)}
+.list .pick[aria-pressed="true"]{border-color:var(--rh);background:color-mix(in srgb,var(--rh) 12%,transparent);font-weight:600}
+.name{display:flex;flex-direction:column;gap:6px;align-self:stretch;font-weight:500}
+.name input{box-sizing:border-box;width:100%;min-height:36px;padding:0 10px;border:1px solid var(--rule);border-radius:8px;background:var(--paper);font-weight:400}
+.ask{font:700 30px/1.1 var(--display)}
+.keys{display:block;align-self:stretch;width:100%;height:auto;border-radius:4px}
+.bar{align-self:stretch;height:6px;border-radius:3px;background:color-mix(in srgb,var(--rh) 20%,transparent);overflow:hidden}
+.bar i{display:block;height:100%;background:var(--rh);transform-origin:left;transform:scaleX(0)}
 .link{padding:0;border:0;background:none;color:var(--rh);text-decoration:underline;cursor:pointer;font-size:13.5px}
 </style>
 <dialog id="musicDlg" aria-labelledby="musicH">
@@ -179,10 +186,42 @@ input[type=range]{align-self:stretch;margin:0;accent-color:var(--rh)}
       <label class="check"><input type="checkbox" id="holdOn" checked><span>Hold each note for its full length<br><span class="help">Off: the roll moves on as soon as you strike the right key.</span></span></label>
       <label class="check"><input type="checkbox" id="showNames" checked><span>Show note names</span></label>
     </section>
+    <section>
+      <h3>Your piano</h3>
+      <ul class="list" id="pianoList"></ul>
+      <button class="btn" id="pianoAdd" type="button">Add a piano</button>
+      <p class="help">Play nine keys once, and the microphone learns how your piano sounds. It then ignores voices and room noise much better.</p>
+    </section>
     <section id="midiRow" hidden>
       <h3>MIDI keyboard</h3>
       <button class="btn" id="midiBtn" type="button">Connect a MIDI keyboard</button>
       <p class="help" id="midiState">A keyboard on a USB or Bluetooth MIDI cable is read exactly, with no microphone needed.</p>
+    </section>
+  </div>
+</dialog>
+
+<dialog id="pianoDlg" aria-labelledby="pianoH">
+  <div class="dhead"><h2 id="pianoH">Add a piano</h2><button class="tb" type="button" data-close aria-label="Close"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 3.5l9 9M12.5 3.5l-9 9"/></svg></button></div>
+  <div class="dbody">
+    <section id="calIntro">
+      <p>Put this device where it sits when you practise. You will play nine keys, one at a time, at your normal loudness.</p>
+      <label class="name">Name<input id="calName" type="text" maxlength="40" autocomplete="off" value="My piano"></label>
+      <p class="status" id="calProblem" role="status"></p>
+      <button class="btn primary" id="calStart" type="button">Start</button>
+    </section>
+    <section id="calRun" hidden>
+      <p class="help" id="calCount"></p>
+      <p class="ask" id="calAsk" role="status" aria-live="polite"></p>
+      <p id="calWhere"></p>
+      <svg class="keys" id="calKeys" viewBox="0 0 290 56" aria-hidden="true"></svg>
+      <div class="bar" aria-hidden="true"><i id="calBar"></i></div>
+      <p class="status" id="calNote" role="status" aria-live="polite"></p>
+      <button class="link" id="calSkip" type="button">My piano does not have this key</button>
+    </section>
+    <section id="calDone" hidden>
+      <p class="ask" id="calDoneH"></p>
+      <p class="help" id="calDoneP"></p>
+      <button class="btn primary" type="button" data-close>Start playing</button>
     </section>
   </div>
 </dialog>
